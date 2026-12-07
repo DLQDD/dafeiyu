@@ -1,0 +1,38 @@
+name: probe-link
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld-18 llvm-18
+
+      - name: 链接探针
+        run: |
+          cat > t.m <<'EOF'
+          int foo(int x) { return x + 1; }
+          EOF
+          cat > chk.py <<'EOF'
+          import struct, sys
+          d = open(sys.argv[1], 'rb').read()
+          ct, cs, ft = struct.unpack('<iiI', d[4:16])
+          print(sys.argv[1], 'cpusub %08x' % (cs & 0xffffffff))
+          EOF
+          clang-18 -target arm64e-apple-ios16.0 -arch arm64e -c t.m -o t.o
+          python3 chk.py t.o
+          set +e
+          echo "--- A: -arch arm64e"
+          ld64.lld-18 -arch arm64e -platform_version ios 16.0 16.5 -dylib -o a.dylib t.o -undefined dynamic_lookup && python3 chk.py a.dylib
+          echo "--- B: -arch arm64e 放在最前，无 platform_version"
+          ld64.lld-18 -arch arm64e -dylib -o b.dylib t.o -undefined dynamic_lookup && python3 chk.py b.dylib
+          echo "--- C: 不带 -arch"
+          ld64.lld-18 -platform_version ios 16.0 16.5 -dylib -o c.dylib t.o -undefined dynamic_lookup && python3 chk.py c.dylib
+          echo "--- D: --help 里的 arch"
+          ld64.lld-18 --help 2>&1 | grep -i -m5 "arch"
+          echo "--- E: version"
+          ld64.lld-18 --version

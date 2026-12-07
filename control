@@ -1,0 +1,9 @@
+Package: com.local.dafeiyu
+Name: 大肥鱼
+Version: 1.5.3
+Architecture: iphoneos-arm64
+Description: 大肥鱼桌宠：SpringBoard 上的鲸鱼娘，可拖、可摸、可抛。
+Maintainer: local
+Author: local
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)

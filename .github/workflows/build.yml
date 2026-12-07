@@ -1,0 +1,89 @@
+name: build-deb
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 make git curl xz-utils fakeroot dpkg-dev \
+            libplist-dev libssl-dev pkg-config python3
+          # 装 LLVM 20：它的 ld64.lld 支持 arm64e（18 不支持）
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y clang-20 lld-20 || echo "LLVM 20 装不上"
+          sudo apt-get install -y clang-21 lld-21 || echo "LLVM 21 装不上"
+          sudo apt-get install -y clang-22 lld-22 || echo "LLVM 22 装不上"
+
+      - name: Theos + SDK
+        run: |
+          git clone --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          cd "$HOME/theos"
+          git submodule update --init --force vendor/dm.pl vendor/include vendor/lib vendor/logos vendor/nic vendor/templates || true
+          curl -L -o /tmp/sdk.tar.gz https://github.com/theos/sdks/archive/refs/heads/master.tar.gz
+          mkdir -p "$HOME/theos/sdks"
+          tar -xzf /tmp/sdk.tar.gz -C "$HOME/theos/sdks" --strip-components=1 sdks-master/iPhoneOS16.5.sdk
+          D="$HOME/theos/toolchain/linux/iphone/bin"
+          mkdir -p "$D"
+          printf '#!/bin/sh\nexec /usr/bin/clang-18 -B/tmp/xbin "$@"\n' > "$D/clang"
+          printf '#!/bin/sh\nexec /usr/bin/clang++-18 -B/tmp/xbin "$@"\n' > "$D/clang++"
+          chmod +x "$D/clang" "$D/clang++"
+          for t in ar ranlib strip nm objcopy lipo; do
+            [ -e "/usr/bin/llvm-$t-18" ] && ln -sf "/usr/bin/llvm-$t-18" "$D/$t" || true
+          done
+
+      - name: 解出素材
+        run: |
+          tar xzf web.tar.gz
+          ls web | head
+
+      - name: 构建 Apple ld64（cctools-port）
+        run: |
+          sudo apt-get install -y build-essential autoconf automake libtool \
+            libssl-dev libxml2-dev zlib1g-dev texinfo libblocksruntime-dev || true
+          # 桩版 libdispatch（只给 ld64 用，任务全部同步执行）
+          mkdir -p /tmp/dispatch/lib /tmp/dispatch/include/dispatch
+          cp tools/dispatch/dispatch.h /tmp/dispatch/include/dispatch/dispatch.h
+          clang-18 -fblocks -shared -fPIC -O2 -I/tmp/dispatch/include \
+            -Wl,-soname,libdispatch.so -o /tmp/dispatch/lib/libdispatch.so tools/dispatch_stub.c
+          ls -l /tmp/dispatch/lib
+          git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git /tmp/cct
+          python3 tools/patch_ld64.py /tmp/cct/cctools/ld64 || echo "没有需要改写的 dispatch_apply"
+          grep -rn 'DISPATCH_APPLY_AUTO' /tmp/cct/cctools/ld64 | head -5
+          cd /tmp/cct/cctools
+          [ -x ./autogen.sh ] && ./autogen.sh >> /tmp/cct-conf.log 2>&1
+          ./configure --prefix=/tmp/cctout --target=aarch64-apple-darwin \
+            CPPFLAGS="-I/tmp/dispatch/include" LDFLAGS="-L/tmp/dispatch/lib -Wl,-rpath,/tmp/dispatch/lib" \
+            >> /tmp/cct-conf.log 2>&1 || true
+          grep -E 'dispatch|Required library' /tmp/cct-conf.log | tail -6
+          make -j$(nproc) > /tmp/cct-build.log 2>&1 || true
+          grep -nE 'error:|undefined reference' /tmp/cct-build.log | head -10
+          make install > /tmp/cct-inst.log 2>&1 || true
+          tail -4 /tmp/cct-inst.log
+          ls -l /tmp/cctout/bin/ 2>/dev/null
+
+      - name: 编译
+        run: |
+          chmod +x tools/build_linux_ci.sh tools/build_arm64e_ci.sh
+          THEOS="$HOME/theos" bash tools/build_linux_ci.sh
+
+      - name: 合成完整 deb
+        run: |
+          export PETDFY_CORE="$(ls packages/*.deb | head -1)"
+          export PETDFY_WEB="$PWD/web"
+          python3 pack.py
+          ls -l *.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DaFeiYu-deb
+          path: DaFeiYu_*.deb
+          if-no-files-found: error

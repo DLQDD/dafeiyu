@@ -1,0 +1,42 @@
+name: probe-arm64e
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/probe.yml'
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld-18 llvm-18
+
+      - name: 试各种组合
+        run: |
+          cat > t.m <<'EOF'
+          int foo(int x) { return x + 1; }
+          EOF
+          cat > chk.py <<'EOF'
+          import struct, sys
+          d = open(sys.argv[1], 'rb').read()
+          if d[:4] == b'\xca\xfe\xba\xbe':
+              print(sys.argv[1], 'FAT(unknown)'); sys.exit()
+          magic = struct.unpack('<I', d[:4])[0]
+          ct, cs, ft = struct.unpack('<iiI', d[4:16])
+          print(sys.argv[1], 'magic %08x' % magic, 'cpusub %08x' % (cs & 0xffffffff))
+          EOF
+          set +e
+          for f in "-target arm64e-apple-ios16.0" "-arch arm64e" "-target arm64e-apple-ios16.0 -arch arm64e" "-target arm64e-apple-darwin -arch arm64e"; do
+            echo "=== $f ==="
+            clang-18 $f -c t.m -o t.o 2>&1 | head -3
+            [ -f t.o ] && python3 chk.py t.o
+            rm -f t.o
+          done
+          echo "=== version ==="
+          clang-18 --version
+          echo "=== targets ==="
+          llc-18 --version 2>/dev/null | head -20
